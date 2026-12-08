@@ -349,30 +349,46 @@ def calculate_mfi(data, home, away, all_matches=None):
         * (home_defence / league_away)
     )
 
-    # Search all imported competitions for historical meetings.
-h2h_data = all_matches if all_matches is not None else data
+ 
+    # H2H adjustment across all imported competitions
+    h2h = history[
+        (
+            (history["home_team"] == home)
+            & (history["away_team"] == away)
+        )
+        |
+        (
+            (history["home_team"] == away)
+            & (history["away_team"] == home)
+        )
+    ].copy()
 
-h2h = h2h_data[
-    (
-        (h2h_data["home_team"] == home)
-        & (h2h_data["away_team"] == away)
-    )
-    |
-    (
-        (h2h_data["home_team"] == away)
-        & (h2h_data["away_team"] == home)
-    )
-].copy()
+    h2h = h2h.sort_values(
+        "match_date", ascending=False
+    ).head(5)
 
-h2h["match_date"] = pd.to_datetime(
-    h2h["match_date"], errors="coerce"
-)
+    if len(h2h) >= 2:
+        home_h2h = []
+        away_h2h = []
 
-h2h = h2h.dropna(
-    subset=["match_date", "home_goals", "away_goals"]
-).sort_values(
-    "match_date", ascending=False
-).head(5)
+        for _, row in h2h.iterrows():
+            if row["home_team"] == home:
+                home_h2h.append(float(row["home_goals"]))
+                away_h2h.append(float(row["away_goals"]))
+            else:
+                home_h2h.append(float(row["away_goals"]))
+                away_h2h.append(float(row["home_goals"]))
+
+        home_xg = (
+            0.90 * home_xg
+            + 0.10 * (sum(home_h2h) / len(home_h2h))
+        )
+
+        away_xg = (
+            0.90 * away_xg
+            + 0.10 * (sum(away_h2h) / len(away_h2h))
+        )
+
         # Small adjustment only; historical meetings are not decisive.
         home_xg = 0.90 * home_xg + 0.10 * (
             sum(home_h2h) / len(home_h2h)
