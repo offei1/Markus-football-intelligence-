@@ -266,7 +266,7 @@ def smoothed_rate(observed, baseline, matches, prior=3):
     ) / (matches + prior)
 
 
-def calculate_mfi(data, home, away):
+def calculate_mfi(data, home, away, all_matches=None):
     data = data.copy()
 
     for column in ["home_goals", "away_goals"]:
@@ -349,31 +349,30 @@ def calculate_mfi(data, home, away):
         * (home_defence / league_away)
     )
 
-    # Use available head-to-head history as a small adjustment.
-    h2h = data[
-        (
-            (data["home_team"] == home)
-            & (data["away_team"] == away)
-        )
-        |
-        (
-            (data["home_team"] == away)
-            & (data["away_team"] == home)
-        )
-    ].sort_values("match_date", ascending=False).head(5)
+    # Search all imported competitions for historical meetings.
+h2h_data = all_matches if all_matches is not None else data
 
-    if len(h2h) >= 2:
-        home_h2h = []
-        away_h2h = []
+h2h = h2h_data[
+    (
+        (h2h_data["home_team"] == home)
+        & (h2h_data["away_team"] == away)
+    )
+    |
+    (
+        (h2h_data["home_team"] == away)
+        & (h2h_data["away_team"] == home)
+    )
+].copy()
 
-        for _, row in h2h.iterrows():
-            if row["home_team"] == home:
-                home_h2h.append(row["home_goals"])
-                away_h2h.append(row["away_goals"])
-            else:
-                home_h2h.append(row["away_goals"])
-                away_h2h.append(row["home_goals"])
+h2h["match_date"] = pd.to_datetime(
+    h2h["match_date"], errors="coerce"
+)
 
+h2h = h2h.dropna(
+    subset=["match_date", "home_goals", "away_goals"]
+).sort_values(
+    "match_date", ascending=False
+).head(5)
         # Small adjustment only; historical meetings are not decisive.
         home_xg = 0.90 * home_xg + 0.10 * (
             sum(home_h2h) / len(home_h2h)
@@ -551,9 +550,11 @@ else:
         if st.button("CALCULATE MFI PREDICTION"):
             try:
                 result = calculate_mfi(
-                    competition_data,
-                    home_team,
-                    away_team
+    competition_data,
+    home_team,
+    away_team,
+    matches
+)
                 )
 
                 st.session_state["mfi_result"] = result
