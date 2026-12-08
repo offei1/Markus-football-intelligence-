@@ -6,6 +6,10 @@ from io import BytesIO
 from urllib.request import urlopen
 from datetime import date
 
+# ==================================================
+# 1. APP CONFIGURATION
+# ==================================================
+
 st.set_page_config(
     page_title="Markus Football Intelligence",
     page_icon="⚽",
@@ -13,13 +17,12 @@ st.set_page_config(
 )
 
 st.title("⚽ MARKUS FOOTBALL INTELLIGENCE")
-st.caption("MFI — Balanced Multi-Competition Prediction System")
+st.caption("MFI | Balanced Multi-Competition Football Prediction Model")
 st.divider()
 
-
-# --------------------------------------------------
-# COMPETITIONS
-# --------------------------------------------------
+# ==================================================
+# 2. COMPETITIONS AND DATA SOURCES
+# ==================================================
 
 DOMESTIC_LEAGUES = {
     "English Premier League": "E0",
@@ -40,6 +43,8 @@ BASE_URL = (
     "oladeeayo/open-matchday/master/data"
 )
 
+REQUEST_TIMEOUT = 15
+
 
 def season_codes(number=4):
     today = date.today()
@@ -54,17 +59,21 @@ def season_codes(number=4):
 def current_season():
     today = date.today()
     start = today.year if today.month >= 7 else today.year - 1
+
     return f"{start % 100:02d}{(start + 1) % 100:02d}"
 
 
-# --------------------------------------------------
-# DATA CLEANING
-# --------------------------------------------------
+# ==================================================
+# 3. DATA CLEANING
+# ==================================================
 
 def clean_domestic(df, competition):
+    df = df.copy()
     df.columns = [str(c).strip().lower() for c in df.columns]
 
-    required = ["date", "hometeam", "awayteam", "fthg", "ftag"]
+    required = [
+        "date", "hometeam", "awayteam", "fthg", "ftag"
+    ]
 
     if not all(c in df.columns for c in required):
         return pd.DataFrame()
@@ -75,41 +84,132 @@ def clean_domestic(df, competition):
         ),
         "home_team": df["hometeam"].astype(str).str.strip(),
         "away_team": df["awayteam"].astype(str).str.strip(),
-        "home_goals": pd.to_numeric(df["fthg"], errors="coerce"),
-        "away_goals": pd.to_numeric(df["ftag"], errors="coerce"),
+        "home_goals": pd.to_numeric(
+            df["fthg"], errors="coerce"
+        ),
+        "away_goals": pd.to_numeric(
+            df["ftag"], errors="coerce"
+        ),
         "competition": competition
     })
 
-    return result.dropna(
-        subset=["date", "home_goals", "away_goals"]
+    result = result.dropna(
+        subset=[
+            "date", "home_goals", "away_goals",
+            "home_team", "away_team"
+        ]
     )
+
+    result = result[
+        (result["home_team"] != "") &
+        (result["away_team"] != "") &
+        (result["home_team"].str.lower() != "nan") &
+        (result["away_team"].str.lower() != "nan") &
+        (result["home_goals"] >= 0) &
+        (result["away_goals"] >= 0)
+    ]
+
+    return result
 
 
 def clean_uefa(df, competition):
+    df = df.copy()
     df.columns = [str(c).strip().lower() for c in df.columns]
 
-    required = ["date", "home", "away", "ft_home", "ft_away"]
+    required = [
+        "date", "home", "away", "ft_home", "ft_away"
+    ]
 
     if not all(c in df.columns for c in required):
         return pd.DataFrame()
 
     result = pd.DataFrame({
-        "date": pd.to_datetime(df["date"], errors="coerce"),
+        "date": pd.to_datetime(
+            df["date"], errors="coerce", dayfirst=False
+        ),
         "home_team": df["home"].astype(str).str.strip(),
         "away_team": df["away"].astype(str).str.strip(),
-        "home_goals": pd.to_numeric(df["ft_home"], errors="coerce"),
-        "away_goals": pd.to_numeric(df["ft_away"], errors="coerce"),
+        "home_goals": pd.to_numeric(
+            df["ft_home"], errors="coerce"
+        ),
+        "away_goals": pd.to_numeric(
+            df["ft_away"], errors="coerce"
+        ),
         "competition": competition
     })
 
-    return result.dropna(
-        subset=["date", "home_goals", "away_goals"]
+    result = result.dropna(
+        subset=[
+            "date", "home_goals", "away_goals",
+            "home_team", "away_team"
+        ]
     )
 
+    result = result[
+        (result["home_team"] != "") &
+        (result["away_team"] != "") &
+        (result["home_team"].str.lower() != "nan") &
+        (result["away_team"].str.lower() != "nan") &
+        (result["home_goals"] >= 0) &
+        (result["away_goals"] >= 0)
+    ]
 
-# --------------------------------------------------
-# LOAD DOMESTIC DATA
-# --------------------------------------------------
+    return result
+
+
+def validate_database(df):
+    if df.empty:
+        return pd.DataFrame()
+
+    required = [
+        "date", "home_team", "away_team",
+        "home_goals", "away_goals", "competition"
+    ]
+
+    if not all(column in df.columns for column in required):
+        return pd.DataFrame()
+
+    df = df.copy()
+
+    df["date"] = pd.to_datetime(
+        df["date"], errors="coerce"
+    )
+
+    df["home_goals"] = pd.to_numeric(
+        df["home_goals"], errors="coerce"
+    )
+
+    df["away_goals"] = pd.to_numeric(
+        df["away_goals"], errors="coerce"
+    )
+
+    df = df.dropna(
+        subset=[
+            "date", "home_goals", "away_goals",
+            "home_team", "away_team", "competition"
+        ]
+    )
+
+    df = df[
+        (df["home_goals"] >= 0) &
+        (df["away_goals"] >= 0) &
+        (df["home_team"].astype(str).str.strip() != "") &
+        (df["away_team"].astype(str).str.strip() != "")
+    ]
+
+    df = df.drop_duplicates(
+        subset=[
+            "date", "home_team", "away_team",
+            "home_goals", "away_goals", "competition"
+        ]
+    )
+
+    return df.sort_values("date").reset_index(drop=True)
+
+
+# ==================================================
+# 4. DOMESTIC DATABASE
+# ==================================================
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_domestic():
@@ -117,14 +217,14 @@ def load_domestic():
     errors = []
 
     for competition, code in DOMESTIC_LEAGUES.items():
-        for season in season_codes():
+        for season in season_codes(4):
             url = (
                 "https://www.football-data.co.uk/"
                 f"mmz4281/{season}/{code}.csv"
             )
 
             try:
-                with urlopen(url, timeout=15) as response:
+                with urlopen(url, timeout=REQUEST_TIMEOUT) as response:
                     content = response.read()
 
                 raw = pd.read_csv(
@@ -140,17 +240,19 @@ def load_domestic():
                     frames.append(cleaned)
 
             except Exception:
-                errors.append(f"{competition} {season}")
+                errors.append(f"{competition} ({season})")
 
     if frames:
-        return pd.concat(frames, ignore_index=True), errors
+        return validate_database(
+            pd.concat(frames, ignore_index=True)
+        ), errors
 
     return pd.DataFrame(), errors
 
 
-# --------------------------------------------------
-# LOAD EUROPEAN DATA
-# --------------------------------------------------
+# ==================================================
+# 5. EUROPEAN DATABASE
+# ==================================================
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_european():
@@ -165,12 +267,13 @@ def load_european():
         )
 
         try:
-            with urlopen(url, timeout=20) as response:
+            with urlopen(url, timeout=REQUEST_TIMEOUT) as response:
                 content = response.read()
 
             raw = pd.read_csv(
                 BytesIO(content),
-                encoding="utf-8"
+                encoding="utf-8",
+                on_bad_lines="skip"
             )
 
             cleaned = clean_uefa(raw, competition)
@@ -185,14 +288,16 @@ def load_european():
             errors.append(competition)
 
     if frames:
-        return pd.concat(frames, ignore_index=True), errors
+        return validate_database(
+            pd.concat(frames, ignore_index=True)
+        ), errors
 
     return pd.DataFrame(), errors
 
 
-# --------------------------------------------------
-# OPTIONAL LOCAL DATABASE
-# --------------------------------------------------
+# ==================================================
+# 6. OPTIONAL LOCAL DATABASE
+# ==================================================
 
 def load_local_database():
     try:
@@ -207,34 +312,18 @@ def load_local_database():
         if not all(c in df.columns for c in required):
             return pd.DataFrame()
 
-        df["date"] = pd.to_datetime(
-            df["date"], dayfirst=True, errors="coerce"
-        )
-
-        df["home_goals"] = pd.to_numeric(
-            df["home_goals"], errors="coerce"
-        )
-
-        df["away_goals"] = pd.to_numeric(
-            df["away_goals"], errors="coerce"
-        )
-
-        df = df.dropna(
-            subset=["date", "home_goals", "away_goals"]
-        )
-
         if "competition" not in df.columns:
-            df["competition"] = "Existing database"
+            df["competition"] = "Local database"
 
-        return df
+        return validate_database(df)
 
     except Exception:
         return pd.DataFrame()
 
 
-# --------------------------------------------------
-# MODEL ENGINE
-# --------------------------------------------------
+# ==================================================
+# 7. MATHEMATICAL MODEL
+# ==================================================
 
 def weighted_average(values, half_life=8):
     values = list(values)
@@ -242,65 +331,80 @@ def weighted_average(values, half_life=8):
     if not values:
         return None
 
-    ages = range(len(values) - 1, -1, -1)
-
     weights = [
         0.5 ** (age / half_life)
-        for age in ages
+        for age in range(len(values) - 1, -1, -1)
     ]
+
+    denominator = sum(weights)
+
+    if denominator <= 0:
+        return None
 
     return sum(
         value * weight
         for value, weight in zip(values, weights)
-    ) / sum(weights)
+    ) / denominator
+
+
+def safe_strength(rate, average, games):
+    if rate is None or average is None or average <= 0:
+        return 1.0
+
+    reliability = games / (games + 5)
+
+    strength = 1 + reliability * (rate / average - 1)
+
+    return max(0.50, min(1.80, strength))
 
 
 def build_stats(data):
-    data = data.sort_values("date").copy()
+    data = validate_database(data)
 
-    avg_h = data.home_goals.mean()
-    avg_a = data.away_goals.mean()
+    if data.empty:
+        raise ValueError("The selected competition has no valid match data.")
+
+    avg_h = float(data["home_goals"].mean())
+    avg_a = float(data["away_goals"].mean())
+
+    if avg_h <= 0 or avg_a <= 0:
+        raise ValueError("The competition goal averages are invalid.")
 
     league_avg = (avg_h + avg_a) / 2
 
     stats = {}
 
-    teams = set(data.home_team) | set(data.away_team)
+    teams = (
+        set(data["home_team"].unique()) |
+        set(data["away_team"].unique())
+    )
 
     for team in teams:
-        home = data[data.home_team == team]
-        away = data[data.away_team == team]
+        home = data[data["home_team"] == team]
+        away = data[data["away_team"] == team]
 
-        def strength(rate, average, games):
-            if rate is None or average <= 0:
-                return 1.0
+        ha = weighted_average(home["home_goals"])
+        hd = weighted_average(home["away_goals"])
 
-            reliability = games / (games + 5)
-
-            return 1 + reliability * (rate / average - 1)
-
-        ha = weighted_average(home.home_goals)
-        hd = weighted_average(home.away_goals)
-
-        aa = weighted_average(away.away_goals)
-        ad = weighted_average(away.home_goals)
+        aa = weighted_average(away["away_goals"])
+        ad = weighted_average(away["home_goals"])
 
         recent = data[
-            (data.home_team == team) |
-            (data.away_team == team)
-        ].tail(5)
+            (data["home_team"] == team) |
+            (data["away_team"] == team)
+        ].sort_values("date").tail(5)
 
         scored = []
         conceded = []
         results = []
 
         for _, match in recent.iterrows():
-            if match.home_team == team:
-                gf = match.home_goals
-                ga = match.away_goals
+            if match["home_team"] == team:
+                gf = float(match["home_goals"])
+                ga = float(match["away_goals"])
             else:
-                gf = match.away_goals
-                ga = match.home_goals
+                gf = float(match["away_goals"])
+                ga = float(match["home_goals"])
 
             scored.append(gf)
             conceded.append(ga)
@@ -312,59 +416,99 @@ def build_stats(data):
             else:
                 results.append("L")
 
-        rs = weighted_average(scored)
-        rc = weighted_average(conceded)
+        recent_scored = weighted_average(scored)
+        recent_conceded = weighted_average(conceded)
 
-        attack_form = (
-            1.0 if rs is None else
-            max(0.75, min(1.25, 0.75 + 0.25 * rs / league_avg))
-        )
+        if recent_scored is None:
+            attack_form = 1.0
+        else:
+            attack_form = max(
+                0.80,
+                min(1.20, recent_scored / league_avg)
+            )
 
-        defence_form = (
-            1.0 if rc is None else
-            max(0.75, min(1.25, 0.75 + 0.25 * rc / league_avg))
-        )
+        if recent_conceded is None:
+            defence_form = 1.0
+        else:
+            defence_form = max(
+                0.80,
+                min(1.20, recent_conceded / league_avg)
+            )
 
         stats[team] = {
-            "HA": strength(ha, avg_h, len(home)),
-            "HD": strength(hd, avg_a, len(home)),
-            "AA": strength(aa, avg_a, len(away)),
-            "AD": strength(ad, avg_h, len(away)),
+            "HA": safe_strength(ha, avg_h, len(home)),
+            "HD": safe_strength(hd, avg_a, len(home)),
+            "AA": safe_strength(aa, avg_a, len(away)),
+            "AD": safe_strength(ad, avg_h, len(away)),
             "AF": attack_form,
             "DF": defence_form,
             "form": results,
-            "scored": rs,
-            "conceded": rc
+            "scored": recent_scored,
+            "conceded": recent_conceded,
+            "total_matches": len(home) + len(away),
+            "home_matches": len(home),
+            "away_matches": len(away)
         }
 
     return stats, avg_h, avg_a
 
 
 def poisson(lam, goals):
-    return math.exp(-lam) * lam ** goals / math.factorial(goals)
+    if lam < 0:
+        return 0.0
+
+    return (
+        math.exp(-lam) *
+        lam ** goals /
+        math.factorial(goals)
+    )
 
 
 def poisson_distribution(lam, maximum=10):
-    values = [poisson(lam, g) for g in range(maximum + 1)]
+    values = [
+        poisson(lam, goals)
+        for goals in range(maximum + 1)
+    ]
+
     total = sum(values)
 
-    return [v / total for v in values]
+    if total <= 0:
+        raise ValueError("Unable to calculate goal probabilities.")
+
+    return [value / total for value in values]
 
 
 def predict(data, home, away):
     stats, avg_h, avg_a = build_stats(data)
 
+    if home not in stats or away not in stats:
+        raise ValueError("One or both teams are missing from the database.")
+
     h = stats[home]
     a = stats[away]
 
-    xh = avg_h * h["HA"] * a["AD"] * h["AF"] * a["DF"]
-    xa = avg_a * a["AA"] * h["HD"] * a["AF"] * h["DF"]
+    # Expected goals
+    xh = (
+        avg_h *
+        h["HA"] *
+        a["AD"] *
+        h["AF"] *
+        a["DF"]
+    )
 
-    xh = max(0.1, min(xh, 5))
-    xa = max(0.1, min(xa, 5))
+    xa = (
+        avg_a *
+        a["AA"] *
+        h["HD"] *
+        a["AF"] *
+        h["DF"]
+    )
 
-    home_dist = poisson_distribution(xh)
-    away_dist = poisson_distribution(xa)
+    xh = max(0.10, min(xh, 5.0))
+    xa = max(0.10, min(xa, 5.0))
+
+    home_dist = poisson_distribution(xh, 10)
+    away_dist = poisson_distribution(xa, 10)
 
     score_matrix = []
 
@@ -373,17 +517,27 @@ def predict(data, home, away):
             probability = home_dist[hg] * away_dist[ag]
             score_matrix.append((hg, ag, probability))
 
-    raw_home = sum(p for hg, ag, p in score_matrix if hg > ag)
-    raw_draw = sum(p for hg, ag, p in score_matrix if hg == ag)
-    raw_away = sum(p for hg, ag, p in score_matrix if hg < ag)
+    raw_home = sum(
+        p for hg, ag, p in score_matrix if hg > ag
+    )
+
+    raw_draw = sum(
+        p for hg, ag, p in score_matrix if hg == ag
+    )
+
+    raw_away = sum(
+        p for hg, ag, p in score_matrix if hg < ag
+    )
+
+    probabilities = [raw_home, raw_draw, raw_away]
+    total = sum(probabilities)
+
+    if total <= 0:
+        raise ValueError("Unable to calculate match probabilities.")
 
     probabilities = [
-        max(v, 1e-12) ** (1 / 1.2)
-        for v in [raw_home, raw_draw, raw_away]
+        value / total for value in probabilities
     ]
-
-    total = sum(probabilities)
-    probabilities = [v / total for v in probabilities]
 
     return {
         "xg_home": xh,
@@ -394,26 +548,31 @@ def predict(data, home, away):
     }
 
 
-# --------------------------------------------------
-# GOAL MARKETS
-# --------------------------------------------------
+# ==================================================
+# 8. GOAL MARKETS
+# ==================================================
 
 def goal_markets(scores):
     total_goals = [
-        (hg + ag, p)
-        for hg, ag, p in scores
+        (hg + ag, probability)
+        for hg, ag, probability in scores
     ]
 
     markets = {}
 
     for line in [1.5, 2.5, 3.5]:
-        over = sum(p for goals, p in total_goals if goals > line)
+        over = sum(
+            probability
+            for goals, probability in total_goals
+            if goals > line
+        )
 
         markets[f"Over {line}"] = over
         markets[f"Under {line}"] = 1 - over
 
     btts_yes = sum(
-        p for hg, ag, p in scores
+        probability
+        for hg, ag, probability in scores
         if hg > 0 and ag > 0
     )
 
@@ -435,8 +594,13 @@ def first_half_markets(xh, xa):
                 (hg + ag, home_first[hg] * away_first[ag])
             )
 
-    over05 = sum(p for goals, p in total if goals >= 1)
-    over15 = sum(p for goals, p in total if goals >= 2)
+    over05 = sum(
+        p for goals, p in total if goals >= 1
+    )
+
+    over15 = sum(
+        p for goals, p in total if goals >= 2
+    )
 
     return {
         "First-half Over 0.5": over05,
@@ -449,41 +613,33 @@ def percent(value):
     return f"{value * 100:.1f}%"
 
 
-# --------------------------------------------------
-# DATA QUALITY
-# --------------------------------------------------
+# ==================================================
+# 9. DATA QUALITY CONTROL
+# ==================================================
 
 def assess_data_quality(data, home, away):
-    data = data.copy()
-    data["date"] = pd.to_datetime(data["date"], errors="coerce")
-    data = data.dropna(subset=["date"])
-
-    today = pd.Timestamp.today().normalize()
+    data = validate_database(data)
 
     home_matches = data[
-        (data.home_team == home) |
-        (data.away_team == home)
+        (data["home_team"] == home) |
+        (data["away_team"] == home)
     ]
 
     away_matches = data[
-        (data.home_team == away) |
-        (data.away_team == away)
+        (data["home_team"] == away) |
+        (data["away_team"] == away)
     ]
 
-    home_venue = data[data.home_team == home]
-    away_venue = data[data.away_team == away]
+    home_venue = data[data["home_team"] == home]
+    away_venue = data[data["away_team"] == away]
 
     latest_date = data["date"].max()
+    today = pd.Timestamp.today().normalize()
 
     if pd.isna(latest_date):
         days_old = None
     else:
         days_old = (today - latest_date.normalize()).days
-
-    home_count = len(home_matches)
-    away_count = len(away_matches)
-    home_venue_count = len(home_venue)
-    away_venue_count = len(away_venue)
 
     score = 0
     warnings = []
@@ -493,30 +649,30 @@ def assess_data_quality(data, home, away):
     else:
         warnings.append("Limited competition database.")
 
-    if home_count >= 8:
+    if len(home_matches) >= 8:
         score += 1
     else:
-        warnings.append(f"{home} has a small match sample.")
+        warnings.append(f"{home} has a small overall match sample.")
 
-    if away_count >= 8:
+    if len(away_matches) >= 8:
         score += 1
     else:
-        warnings.append(f"{away} has a small match sample.")
+        warnings.append(f"{away} has a small overall match sample.")
 
-    if home_venue_count >= 4:
+    if len(home_venue) >= 4:
         score += 1
     else:
-        warnings.append(f"Limited home data for {home}.")
+        warnings.append(f"Limited home-match data for {home}.")
 
-    if away_venue_count >= 4:
+    if len(away_venue) >= 4:
         score += 1
     else:
-        warnings.append(f"Limited away data for {away}.")
+        warnings.append(f"Limited away-match data for {away}.")
 
     if days_old is not None and 0 <= days_old <= 21:
         score += 1
     else:
-        warnings.append("Competition data may be outdated or unavailable.")
+        warnings.append("Database freshness is not satisfactory.")
 
     if score >= 5:
         rating = "GOOD"
@@ -528,18 +684,52 @@ def assess_data_quality(data, home, away):
     return {
         "rating": rating,
         "score": score,
-        "home_matches": home_count,
-        "away_matches": away_count,
-        "home_venue": home_venue_count,
-        "away_venue": away_venue_count,
+        "home_matches": len(home_matches),
+        "away_matches": len(away_matches),
+        "home_venue": len(home_venue),
+        "away_venue": len(away_venue),
         "days_old": days_old,
         "warnings": warnings
     }
 
 
-# --------------------------------------------------
-# DISPLAY ANALYSIS
-# --------------------------------------------------
+# ==================================================
+# 10. FINAL VERDICT CONTROL
+# ==================================================
+
+def get_verdict(probabilities, quality):
+    ordered = sorted(probabilities, reverse=True)
+    gap = ordered[0] - ordered[1]
+
+    if quality["rating"] == "LOW":
+        return (
+            "PROVISIONAL ONLY",
+            "LOW DATA CONFIDENCE. MFI will not issue a strong "
+            "or moderate lean with this limited sample."
+        )
+
+    if ordered[0] >= 0.55 and gap >= 0.15:
+        return (
+            "STRONG MODEL LEAN",
+            "The leading outcome has a clear statistical advantage. "
+            "This is still a probability estimate, not a guarantee."
+        )
+
+    if ordered[0] >= 0.43 and gap >= 0.08:
+        return (
+            "MODERATE MODEL LEAN",
+            "The model shows an advantage, but uncertainty remains."
+        )
+
+    return (
+        "UNCERTAIN / BALANCED",
+        "The model does not find a sufficiently clear advantage."
+    )
+
+
+# ==================================================
+# 11. LOAD DATABASE AND DISPLAY WEBSITE
+# ==================================================
 
 try:
     with st.spinner("Loading MFI football databases..."):
@@ -555,46 +745,63 @@ try:
         frames.append(european_data)
 
     if frames:
-        data = pd.concat(frames, ignore_index=True)
+        data = validate_database(
+            pd.concat(frames, ignore_index=True)
+        )
+        database_source = "Online football databases"
+
     else:
         data = load_local_database()
+        database_source = "Local CSV database"
 
     if data.empty:
-        st.error("No football database could be loaded.")
+        st.error(
+            "MFI could not load a usable football database. "
+            "Please try again later or check the data sources."
+        )
         st.stop()
 
     st.success(
-        f"MFI database loaded: {len(data)} matches | "
-        f"{data.competition.nunique()} competitions"
+        f"Database loaded: {len(data)} completed matches | "
+        f"{data['competition'].nunique()} competitions"
     )
 
-    st.caption(
-        "Domestic source: Football-Data.co.uk | "
-        "European source: open-matchday"
+    st.caption(f"Database source: {database_source}")
+
+    with st.expander("Database loading information"):
+        st.write("Domestic competitions:", len(domestic_data))
+        st.write("European competitions:", len(european_data))
+
+        if domestic_errors:
+            st.write("Unavailable domestic files:", domestic_errors)
+
+        if european_errors:
+            st.write("Unavailable European files:", european_errors)
+
+    # --------------------------------------------------
+    # COMPETITION SELECTION
+    # --------------------------------------------------
+
+    competitions = sorted(
+        data["competition"].dropna().unique()
     )
 
-    if domestic_errors or european_errors:
-        with st.expander("Database loading information"):
-            if domestic_errors:
-                st.write("Domestic files unavailable:", domestic_errors)
-
-            if european_errors:
-                st.write("European files unavailable:", european_errors)
-
-    competitions = sorted(data.competition.dropna().unique())
+    if not competitions:
+        st.error("No competitions are available.")
+        st.stop()
 
     competition = st.selectbox(
         "Select competition",
         competitions
     )
 
-    league_data = data[
-        data.competition == competition
-    ].sort_values("date").copy()
+    league_data = validate_database(
+        data[data["competition"] == competition]
+    )
 
     teams = sorted(
-        set(league_data.home_team) |
-        set(league_data.away_team)
+        set(league_data["home_team"].unique()) |
+        set(league_data["away_team"].unique())
     )
 
     st.info(
@@ -603,24 +810,56 @@ try:
     )
 
     if len(teams) < 2:
-        st.warning("Not enough teams in this competition.")
+        st.warning(
+            "This competition does not have enough teams for analysis."
+        )
         st.stop()
 
-    home = st.selectbox("Select home team", teams)
-
-    away_options = [team for team in teams if team != home]
-
-    away = st.selectbox("Select away team", away_options)
-
     # --------------------------------------------------
-    # ANALYSE MATCH BUTTON
+    # TEAM SELECTION
     # --------------------------------------------------
 
-    if st.button("ANALYSE MATCH", use_container_width=True):
+    col1, col2 = st.columns(2)
 
-        result = predict(league_data, home, away)
+    with col1:
+        home = st.selectbox(
+            "Select home team",
+            teams
+        )
 
-        quality = assess_data_quality(league_data, home, away)
+    away_options = [
+        team for team in teams if team != home
+    ]
+
+    with col2:
+        away = st.selectbox(
+            "Select away team",
+            away_options
+        )
+
+    # --------------------------------------------------
+    # ANALYSE MATCH
+    # --------------------------------------------------
+
+    if st.button(
+        "ANALYSE MATCH",
+        use_container_width=True,
+        type="primary"
+    ):
+
+        with st.spinner("MFI is analysing the selected match..."):
+
+            result = predict(
+                league_data,
+                home,
+                away
+            )
+
+            quality = assess_data_quality(
+                league_data,
+                home,
+                away
+            )
 
         probabilities = result["probabilities"]
         scores = result["scores"]
@@ -628,35 +867,55 @@ try:
         xh = result["xg_home"]
         xa = result["xg_away"]
 
-        names = ["HOME WIN", "DRAW", "AWAY WIN"]
+        names = [
+            "HOME WIN",
+            "DRAW",
+            "AWAY WIN"
+        ]
 
         prediction = names[
             probabilities.index(max(probabilities))
         ]
 
-        st.divider()
-
-        # DATA QUALITY
-
-        st.subheader("MFI DATA QUALITY")
-
-        st.metric(
-            "Data Confidence",
-            quality["rating"],
-            f'{quality["score"]}/6 quality checks passed'
+        verdict, verdict_explanation = get_verdict(
+            probabilities,
+            quality
         )
 
-        col1, col2 = st.columns(2)
+        st.divider()
+        st.header(f"{home} vs {away}")
 
-        with col1:
+        # --------------------------------------------------
+        # DATA QUALITY
+        # --------------------------------------------------
+
+        st.subheader("MFI data quality")
+
+        st.metric(
+            "Data confidence",
+            quality["rating"],
+            f'{quality["score"]}/6 checks passed'
+        )
+
+        q1, q2 = st.columns(2)
+
+        with q1:
             st.write(f"**{home}**")
-            st.write(f'Total matches: {quality["home_matches"]}')
-            st.write(f'Home matches: {quality["home_venue"]}')
+            st.write(
+                f'Total matches: {quality["home_matches"]}'
+            )
+            st.write(
+                f'Home matches: {quality["home_venue"]}'
+            )
 
-        with col2:
+        with q2:
             st.write(f"**{away}**")
-            st.write(f'Total matches: {quality["away_matches"]}')
-            st.write(f'Away matches: {quality["away_venue"]}')
+            st.write(
+                f'Total matches: {quality["away_matches"]}'
+            )
+            st.write(
+                f'Away matches: {quality["away_venue"]}'
+            )
 
         if quality["days_old"] is not None:
             st.write(
@@ -669,35 +928,51 @@ try:
             st.warning(warning)
 
         st.caption(
-            "Data Confidence measures database coverage and freshness. "
-            "It is not a measure of prediction accuracy."
+            "Data confidence measures database coverage and freshness. "
+            "It does not measure historical prediction accuracy."
         )
 
         st.divider()
 
-        st.header(f"{home} vs {away}")
-
-        # 1. EXPECTED GOALS
+        # --------------------------------------------------
+        # EXPECTED GOALS
+        # --------------------------------------------------
 
         st.subheader("1. Expected goals")
 
         c1, c2 = st.columns(2)
+
         c1.metric(home, f"{xh:.2f}")
         c2.metric(away, f"{xa:.2f}")
 
-        # 2. MATCH OUTCOME
+        # --------------------------------------------------
+        # MATCH OUTCOME
+        # --------------------------------------------------
 
-        st.subheader("2. Match outcome")
+        st.subheader("2. Match outcome probabilities")
 
         c1, c2, c3 = st.columns(3)
 
-        c1.metric("Home win", percent(probabilities[0]))
-        c2.metric("Draw", percent(probabilities[1]))
-        c3.metric("Away win", percent(probabilities[2]))
+        c1.metric(
+            "Home win",
+            percent(probabilities[0])
+        )
 
-        # 3. GOALS MARKET
+        c2.metric(
+            "Draw",
+            percent(probabilities[1])
+        )
 
-        st.subheader("3. Goals market")
+        c3.metric(
+            "Away win",
+            percent(probabilities[2])
+        )
+
+        # --------------------------------------------------
+        # GOAL MARKETS
+        # --------------------------------------------------
+
+        st.subheader("3. Goal probabilities")
 
         markets = goal_markets(scores)
 
@@ -706,18 +981,31 @@ try:
             "Over 2.5", "Under 2.5",
             "Over 3.5", "Under 3.5"
         ]:
-            st.write(f"**{market}:** {percent(markets[market])}")
+            st.write(
+                f"**{market}:** {percent(markets[market])}"
+            )
 
-        # 4. BOTH TEAMS TO SCORE
+        # --------------------------------------------------
+        # BTTS
+        # --------------------------------------------------
 
         st.subheader("4. Both teams to score")
 
         c1, c2 = st.columns(2)
 
-        c1.metric("BTTS Yes", percent(markets["BTTS Yes"]))
-        c2.metric("BTTS No", percent(markets["BTTS No"]))
+        c1.metric(
+            "BTTS Yes",
+            percent(markets["BTTS Yes"])
+        )
 
-        # 5. DOUBLE CHANCE
+        c2.metric(
+            "BTTS No",
+            percent(markets["BTTS No"])
+        )
+
+        # --------------------------------------------------
+        # DOUBLE CHANCE
+        # --------------------------------------------------
 
         st.subheader("5. Double chance")
 
@@ -733,7 +1021,9 @@ try:
             f"**12:** {percent(probabilities[0] + probabilities[2])}"
         )
 
-        # 6. CORRECT SCORES
+        # --------------------------------------------------
+        # CORRECT SCORES
+        # --------------------------------------------------
 
         st.subheader("6. Most likely correct scores")
 
@@ -748,21 +1038,28 @@ try:
                 f"**{hg} - {ag}:** {percent(probability)}"
             )
 
-        # 7. FIRST-HALF ESTIMATES
+        # --------------------------------------------------
+        # FIRST HALF
+        # --------------------------------------------------
 
-        st.subheader("7. First-half goal estimates")
+        st.subheader("7. First-half estimates")
 
         first_half = first_half_markets(xh, xa)
 
         for market, probability in first_half.items():
-            st.write(f"**{market}:** {percent(probability)}")
+            st.write(
+                f"**{market}:** {percent(probability)}"
+            )
 
         st.caption(
-            "First-half estimates use 45% of full-match expected goals. "
-            "They are model estimates, not observed first-half data."
+            "First-half figures are estimates using 45% of full-match "
+            "expected goals. They are not calculated from actual "
+            "first-half match records."
         )
 
-        # 8. RECENT FORM
+        # --------------------------------------------------
+        # RECENT FORM
+        # --------------------------------------------------
 
         st.subheader("8. Recent team form")
 
@@ -770,30 +1067,40 @@ try:
 
         c1, c2 = st.columns(2)
 
-        for column, team in [(c1, home), (c2, away)]:
+        for column, team in [
+            (c1, home),
+            (c2, away)
+        ]:
             with column:
                 st.write(f"**{team}**")
 
-                form = stats[team]["form"]
+                team_stats = stats[team]
+                form = team_stats["form"]
 
                 st.write(
-                    "Last five: " + " - ".join(form)
+                    f'Matches available: {len(form)}'
+                )
+
+                st.write(
+                    "Recent results: " + " - ".join(form)
                     if form else "Recent form unavailable"
                 )
 
-                if stats[team]["scored"] is not None:
+                if team_stats["scored"] is not None:
                     st.write(
                         f'Recent goals scored: '
-                        f'{stats[team]["scored"]:.2f}'
+                        f'{team_stats["scored"]:.2f}'
                     )
 
-                if stats[team]["conceded"] is not None:
+                if team_stats["conceded"] is not None:
                     st.write(
                         f'Recent goals conceded: '
-                        f'{stats[team]["conceded"]:.2f}'
+                        f'{team_stats["conceded"]:.2f}'
                     )
 
-        # 9. FINAL VERDICT
+        # --------------------------------------------------
+        # FINAL VERDICT
+        # --------------------------------------------------
 
         st.divider()
 
@@ -801,30 +1108,33 @@ try:
 
         st.header(prediction)
 
-        ordered = sorted(probabilities, reverse=True)
-        gap = ordered[0] - ordered[1]
+        if quality["rating"] == "LOW":
+            st.warning(
+                "LOW DATA CONFIDENCE: This prediction is provisional. "
+                "MFI cannot issue a strong or moderate lean with this sample."
+            )
 
-  if quality["rating"] == "LOW":
-    st.warning(
-        "LOW DATA CONFIDENCE: This prediction is provisional. "
-        "MFI cannot issue a strong or moderate lean with this sample."
-    )
+        elif verdict == "STRONG MODEL LEAN":
+            st.success(verdict)
 
-elif ordered[0] >= 0.55 and gap >= 0.15:
-    st.success("Strong model lean")
+        elif verdict == "MODERATE MODEL LEAN":
+            st.info(verdict)
 
-elif ordered[0] >= 0.43 and gap >= 0.08:
-    st.info("Moderate model lean")
+        else:
+            st.warning(verdict)
 
-else:
-    st.warning("Uncertain / balanced match")
+        st.write(verdict_explanation)
 
         st.caption(
             "MFI is an experimental statistical model. "
             "Probabilities are estimates, not guarantees. "
-            "Correct-score and goal-market probabilities are "
-            "based on the Poisson score model."
+            "The model currently does not include verified injury reports, "
+            "confirmed lineups, or a dedicated head-to-head adjustment."
         )
+
+    # --------------------------------------------------
+    # FOOTER
+    # --------------------------------------------------
 
     st.divider()
 
@@ -832,5 +1142,17 @@ else:
         "© Markus Football Intelligence | MFI"
     )
 
-except Exception as e:
-    st.error(f"MFI database error: {e}")
+except Exception as error:
+    st.error(
+        "MFI could not complete this operation."
+    )
+
+    st.write(
+        "Technical information:",
+        str(error)
+    )
+
+    st.info(
+        "Please check the database connection and try again. "
+        "Your website has been protected from displaying an incomplete analysis."
+    )
