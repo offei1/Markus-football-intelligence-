@@ -450,6 +450,84 @@ def first_half_markets(xh, xa):
 def percent(value):
     return f"{value * 100:.1f}%"
 
+def assess_data_quality(data, home, away):
+    data = data.copy()
+    data["date"] = pd.to_datetime(data["date"], errors="coerce")
+    data = data.dropna(subset=["date"])
+
+    today = pd.Timestamp.today().normalize()
+
+    home_matches = data[
+        (data.home_team == home) |
+        (data.away_team == home)
+    ]
+
+    away_matches = data[
+        (data.home_team == away) |
+        (data.away_team == away)
+    ]
+
+    home_venue = data[data.home_team == home]
+    away_venue = data[data.away_team == away]
+
+    latest_date = data["date"].max()
+    days_old = (today - latest_date.normalize()).days
+
+    home_count = len(home_matches)
+    away_count = len(away_matches)
+    home_venue_count = len(home_venue)
+    away_venue_count = len(away_venue)
+
+    score = 0
+    warnings = []
+
+    if len(data) >= 100:
+        score += 1
+    else:
+        warnings.append("Limited competition database.")
+
+    if home_count >= 8:
+        score += 1
+    else:
+        warnings.append(f"{home} has a small match sample.")
+
+    if away_count >= 8:
+        score += 1
+    else:
+        warnings.append(f"{away} has a small match sample.")
+
+    if home_venue_count >= 4:
+        score += 1
+    else:
+        warnings.append(f"Limited home data for {home}.")
+
+    if away_venue_count >= 4:
+        score += 1
+    else:
+        warnings.append(f"Limited away data for {away}.")
+
+    if days_old <= 21:
+        score += 1
+    else:
+        warnings.append("Competition data may be outdated.")
+
+    if score >= 5:
+        rating = "GOOD"
+    elif score >= 3:
+        rating = "MODERATE"
+    else:
+        rating = "LOW"
+
+    return {
+        "rating": rating,
+        "score": score,
+        "home_matches": home_count,
+        "away_matches": away_count,
+        "home_venue": home_venue_count,
+        "away_venue": away_venue_count,
+        "days_old": days_old,
+        "warnings": warnings
+    }
 
 # --------------------------------------------------
 # DISPLAY ANALYSIS
@@ -526,8 +604,10 @@ try:
 
     away = st.selectbox("Select away team", away_options)
 
-    if st.button("ANALYSE MATCH", use_container_width=True):
-        result = predict(league_data, home, away)
+ if st.button("ANALYSE MATCH", use_container_width=True):
+    result = predict(league_data, home, away)
+
+    quality = assess_data_quality(league_data, home, away)
 
         probabilities = result["probabilities"]
         scores = result["scores"]
@@ -542,7 +622,59 @@ try:
         ]
 
         st.divider()
-        st.header(f"{home} vs {away}")
+st.subheader("MFI DATA QUALITY")
+
+st.metric(
+    "Data Confidence",
+    quality["rating"],
+    f'{quality["score"]}/6 quality checks passed'
+)
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.write(f'**{home}**')
+    st.write(f'Total matches: {quality["home_matches"]}')
+    st.write(f'Home matches: {quality["home_venue"]}')
+
+with col2:
+    st.write(f'**{away}**')
+    st.write(f'Total matches: {quality["away_matches"]}')
+    st.write(f'Away matches: {quality["away_venue"]}')
+
+st.write(f'Database freshness: {quality["days_old"]} days')
+
+for warning in quality["warnings"]:
+    st.warning(warning)
+
+st.divider()
+     st.subheader("MFI DATA QUALITY")
+
+st.metric(
+    "Data Confidence",
+    quality["rating"],
+    f'{quality["score"]}/6 quality checks passed'
+)
+
+col1, col2 = st.columns(2)
+
+with col1:
+    st.write(f'**{home}**')
+    st.write(f'Total matches: {quality["home_matches"]}')
+    st.write(f'Home matches: {quality["home_venue"]}')
+
+with col2:
+    st.write(f'**{away}**')
+    st.write(f'Total matches: {quality["away_matches"]}')
+    st.write(f'Away matches: {quality["away_venue"]}')
+
+st.write(f'Database freshness: {quality["days_old"]} days')
+
+for warning in quality["warnings"]:
+    st.warning(warning)
+
+st.divider()
+st.header(f"{home} vs {away}")
 
         st.subheader("1. Expected goals")
 
