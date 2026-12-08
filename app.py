@@ -16,6 +16,7 @@ st.set_page_config(
 
 DB = "mfi_database.db"
 REPO = "oladeeayo/open-matchday"
+BRANCH = "master"
 SEASON = "2627"
 
 
@@ -23,6 +24,7 @@ SEASON = "2627"
 
 def connect():
     return sqlite3.connect(DB)
+
 
 def create_database():
     with connect() as con:
@@ -76,10 +78,12 @@ def create_database():
         );
         """)
 
-        # Add Stage 3 fields without deleting existing records.
+        # Add new fields without deleting existing records.
         existing = {
-            row[1] for row in
-            con.execute("PRAGMA table_info(predictions)").fetchall()
+            row[1]
+            for row in con.execute(
+                "PRAGMA table_info(predictions)"
+            ).fetchall()
         }
 
         additions = {
@@ -99,20 +103,67 @@ def create_database():
                 )
 
 
+# ---------------- DATA PREPARATION ----------------
+
+def prepare_match_data(data):
+    required = [
+        "match_date",
+        "home_team",
+        "away_team",
+        "home_goals",
+        "away_goals"
+    ]
+
+    missing = [
+        column for column in required
+        if column not in data.columns
+    ]
+
+    if missing:
+        raise ValueError(
+            f"Missing required database columns: {missing}"
+        )
+
+    prepared = data.copy()
+
+    prepared["home_goals"] = pd.to_numeric(
+        prepared["home_goals"], errors="coerce"
+    )
+
+    prepared["away_goals"] = pd.to_numeric(
+        prepared["away_goals"], errors="coerce"
+    )
+
+    prepared["match_date"] = pd.to_datetime(
+        prepared["match_date"], errors="coerce"
+    )
+
+    prepared = prepared.dropna(subset=required)
+
+    prepared = prepared[
+        (prepared["home_goals"] >= 0)
+        & (prepared["away_goals"] >= 0)
+    ].copy()
+
+    return prepared
+
+
 # ---------------- STAGE 2 IMPORTER ----------------
 
 def get_competitions():
     url = (
         f"https://api.github.com/repos/{REPO}"
-        "/git/trees/master?recursive=1"
+        f"/git/trees/{BRANCH}?recursive=1"
     )
+
     response = requests.get(url, timeout=40)
     response.raise_for_status()
 
     folders = set()
 
     for item in response.json().get("tree", []):
-        path = item["path"]
+        path = item.get("path", "")
+
         if (
             path.startswith("data/")
             and path.endswith(f"/results_{SEASON}.csv")
@@ -125,7 +176,8 @@ def get_competitions():
 def load_competition(folder):
     url = (
         "https://raw.githubusercontent.com/"
-        f"{REPO}/master/data/{folder}/results_{SEASON}.csv"
+        f"{REPO}/{BRANCH}/data/{folder}/"
+        f"results_{SEASON}.csv"
     )
 
     response = requests.get(url, timeout=40)
@@ -133,12 +185,20 @@ def load_competition(folder):
 
     df = pd.read_csv(StringIO(response.text))
 
-    required = ["date", "home", "away", "ft_home", "ft_away"]
+    required = [
+        "date",
+        "home",
+        "away",
+        "ft_home",
+        "ft_away"
+    ]
 
-    if not all(col in df.columns for col in required):
-        raise ValueError("Unexpected CSV format")
+    if not all(column in df.columns for column in required):
+        raise ValueError("Unexpected CSV format.")
 
-    return df.dropna(subset=required), url
+    df = df.dropna(subset=required)
+
+    return df, url
 
 
 def save_competition(folder, df, source):
@@ -150,7 +210,11 @@ def save_competition(folder, df, source):
             INSERT OR REPLACE INTO competitions
             (folder, name, season)
             VALUES (?, ?, ?)
-        """, (folder, folder.replace("_", " "), SEASON))
+        """, (
+            folder,
+            folder.replace("_", " "),
+            SEASON
+        ))
 
         for _, row in df.iterrows():
             home = str(row["home"]).strip()
@@ -160,31 +224,42 @@ def save_competition(folder, df, source):
             if not home or not away:
                 continue
 
-            hg = int(row["ft_home"])
-            ag = int(row["ft_away"])
+            try:
+                hg = int(row["ft_home"])
+                ag = int(row["ft_away"])
+            except (ValueError, TypeError, OverflowError):
+                continue
 
             if hg < 0 or ag < 0:
                 continue
 
             identity = f"{folder}|{date}|{home}|{away}"
+
             match_id = hashlib.sha256(
                 identity.encode()
             ).hexdigest()
 
             for team in [home, away]:
+                team_id = hashlib.sha256(
+                    team.lower().encode()
+                ).hexdigest()
+
                 con.execute("""
                     INSERT OR IGNORE INTO teams
+                    (team_id, team_name)
                     VALUES (?, ?)
-                """, (
-                    hashlib.sha256(
-                        team.lower().encode()
-                    ).hexdigest(),
-                    team
-                ))
+                """, (team_id, team))
 
             def optional_number(column):
                 value = row.get(column)
-                return int(value) if pd.notna(value) else None
+
+                if pd.isna(value):
+                    return None
+
+                try:
+                    return int(float(value))
+                except (ValueError, TypeError, OverflowError):
+                    return None
 
             con.execute("""
                 INSERT OR REPLACE INTO matches (
@@ -195,15 +270,22 @@ def save_competition(folder, df, source):
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
-                match_id, folder, SEASON, date,
-                home, away, hg, ag,
+                match_id,
+                folder,
+                SEASON,
+                date,
+                home,
+                away,
+                hg,
+                ag,
                 optional_number("ht_home"),
                 optional_number("ht_away"),
                 optional_number("home_shots"),
                 optional_number("away_shots"),
                 optional_number("home_corners"),
                 optional_number("away_corners"),
-                source, imported
+                source,
+                imported
             ))
 
             count += 1
@@ -226,28 +308,41 @@ def poisson_probability(goals, expected):
 
 def team_statistics(data, team, venue):
     if venue == "home":
-        selected = data[data["home_team"] == team].copy()
+        selected = data[
+            data["home_team"] == team
+        ].copy()
+
         selected["scored"] = selected["home_goals"]
         selected["conceded"] = selected["away_goals"]
 
     elif venue == "away":
-        selected = data[data["away_team"] == team].copy()
+        selected = data[
+            data["away_team"] == team
+        ].copy()
+
         selected["scored"] = selected["away_goals"]
         selected["conceded"] = selected["home_goals"]
 
     else:
-        home = data[data["home_team"] == team].copy()
+        home = data[
+            data["home_team"] == team
+        ].copy()
+
         home["scored"] = home["home_goals"]
         home["conceded"] = home["away_goals"]
 
-        away = data[data["away_team"] == team].copy()
+        away = data[
+            data["away_team"] == team
+        ].copy()
+
         away["scored"] = away["away_goals"]
         away["conceded"] = away["home_goals"]
 
         selected = pd.concat([home, away])
 
     selected = selected.sort_values(
-        "match_date", ascending=False
+        "match_date",
+        ascending=False
     ).head(10)
 
     if selected.empty:
@@ -267,44 +362,44 @@ def smoothed_rate(observed, baseline, matches, prior=3):
 
 
 def calculate_mfi(data, home, away, all_matches=None):
-    data = data.copy()
-
-    for column in ["home_goals", "away_goals"]:
-        data[column] = pd.to_numeric(
-            data[column], errors="coerce"
-        )
-
-    data = data.dropna(
-        subset=["home_goals", "away_goals"]
-    )
-
-    data["match_date"] = pd.to_datetime(
-        data["match_date"], errors="coerce"
-    )
-    data = data.dropna(subset=["match_date"])
+    data = prepare_match_data(data)
 
     if data.empty:
         raise ValueError("No usable match results found.")
+
+    history_source = (
+        all_matches if all_matches is not None else data
+    )
+
+    history = prepare_match_data(history_source)
 
     league_home = data["home_goals"].mean()
     league_away = data["away_goals"].mean()
 
     if league_home <= 0 or league_away <= 0:
-        raise ValueError("Insufficient scoring data.")
+        raise ValueError("Insufficient competition scoring data.")
 
+    # Recent team performance.
     h_home = team_statistics(data, home, "home")
     h_all = team_statistics(data, home, "all")
+
     a_away = team_statistics(data, away, "away")
     a_all = team_statistics(data, away, "all")
 
-    if any(x is None for x in [h_home, h_all, a_away, a_all]):
-        raise ValueError("Not enough team match history.")
+    if any(
+        item is None
+        for item in [h_home, h_all, a_away, a_all]
+    ):
+        raise ValueError(
+            "Not enough team match history for this prediction."
+        )
 
-    # Blend venue performance with overall recent form.
+    # Blend venue performance with overall form.
     h_attack = (
         0.70 * h_home["scored"]
         + 0.30 * h_all["scored"]
     )
+
     h_defence = (
         0.70 * h_home["conceded"]
         + 0.30 * h_all["conceded"]
@@ -314,29 +409,40 @@ def calculate_mfi(data, home, away, all_matches=None):
         0.70 * a_away["scored"]
         + 0.30 * a_all["scored"]
     )
+
     a_defence = (
         0.70 * a_away["conceded"]
         + 0.30 * a_all["conceded"]
     )
 
     # Smooth small samples towards competition averages.
-    home_attack = smoothed_rate(
-        h_attack, league_home,
-        min(h_home["matches"], h_all["matches"])
-    )
-    home_defence = smoothed_rate(
-        h_defence, league_away,
-        min(h_home["matches"], h_all["matches"])
-    )
-    away_attack = smoothed_rate(
-        a_attack, league_away,
-        min(a_away["matches"], a_all["matches"])
-    )
-    away_defence = smoothed_rate(
-        a_defence, league_home,
-        min(a_away["matches"], a_all["matches"])
+    home_sample = min(
+        h_home["matches"],
+        h_all["matches"]
     )
 
+    away_sample = min(
+        a_away["matches"],
+        a_all["matches"]
+    )
+
+    home_attack = smoothed_rate(
+        h_attack, league_home, home_sample
+    )
+
+    home_defence = smoothed_rate(
+        h_defence, league_away, home_sample
+    )
+
+    away_attack = smoothed_rate(
+        a_attack, league_away, away_sample
+    )
+
+    away_defence = smoothed_rate(
+        a_defence, league_home, away_sample
+    )
+
+    # Expected goals calculation.
     home_xg = (
         league_home
         * (home_attack / league_home)
@@ -349,8 +455,7 @@ def calculate_mfi(data, home, away, all_matches=None):
         * (home_defence / league_away)
     )
 
- 
-    # H2H adjustment across all imported competitions
+    # H2H across all imported competitions.
     h2h = history[
         (
             (history["home_team"] == home)
@@ -364,7 +469,8 @@ def calculate_mfi(data, home, away, all_matches=None):
     ].copy()
 
     h2h = h2h.sort_values(
-        "match_date", ascending=False
+        "match_date",
+        ascending=False
     ).head(5)
 
     if len(h2h) >= 2:
@@ -379,49 +485,68 @@ def calculate_mfi(data, home, away, all_matches=None):
                 home_h2h.append(float(row["away_goals"]))
                 away_h2h.append(float(row["home_goals"]))
 
+        # Apply H2H influence only once.
         home_xg = (
             0.90 * home_xg
-            + 0.10 * (sum(home_h2h) / len(home_h2h))
+            + 0.10 * (
+                sum(home_h2h) / len(home_h2h)
+            )
         )
 
         away_xg = (
             0.90 * away_xg
-            + 0.10 * (sum(away_h2h) / len(away_h2h))
+            + 0.10 * (
+                sum(away_h2h) / len(away_h2h)
+            )
         )
 
-        # Small adjustment only; historical meetings are not decisive.
-        home_xg = 0.90 * home_xg + 0.10 * (
-            sum(home_h2h) / len(home_h2h)
-        )
-        away_xg = 0.90 * away_xg + 0.10 * (
-            sum(away_h2h) / len(away_h2h)
-        )
-
+    # Keep expected goals within reasonable limits.
     home_xg = max(0.15, min(home_xg, 4.5))
     away_xg = max(0.15, min(away_xg, 4.5))
 
-    # Score probability grid.
+    # Poisson score grid from 0 to 10 goals.
     scores = []
 
-    for hg in range(9):
-        for ag in range(9):
+    for hg in range(11):
+        for ag in range(11):
             probability = (
                 poisson_probability(hg, home_xg)
                 * poisson_probability(ag, away_xg)
             )
+
             scores.append((hg, ag, probability))
 
-    total = sum(x[2] for x in scores)
+    total = sum(
+        probability for _, _, probability in scores
+    )
 
     if total <= 0:
-        raise ValueError("Could not calculate score probabilities.")
+        raise ValueError(
+            "Could not calculate score probabilities."
+        )
 
-    home_win = sum(p for h, a, p in scores if h > a) / total
-    draw = sum(p for h, a, p in scores if h == a) / total
-    away_win = sum(p for h, a, p in scores if h < a) / total
+    # Normalise probabilities.
+    scores = [
+        (hg, ag, probability / total)
+        for hg, ag, probability in scores
+    ]
+
+    home_win = sum(
+        p for h, a, p in scores if h > a
+    )
+
+    draw = sum(
+        p for h, a, p in scores if h == a
+    )
+
+    away_win = sum(
+        p for h, a, p in scores if h < a
+    )
 
     top_scores = sorted(
-        scores, key=lambda x: x[2], reverse=True
+        scores,
+        key=lambda item: item[2],
+        reverse=True
     )[:5]
 
     sample_size = min(
@@ -431,8 +556,10 @@ def calculate_mfi(data, home, away, all_matches=None):
 
     if sample_size >= 8 and len(data) >= 100:
         confidence = "Moderate data coverage"
+
     elif sample_size >= 4:
         confidence = "Limited data coverage"
+
     else:
         confidence = "Low data coverage"
 
@@ -455,20 +582,29 @@ def calculate_mfi(data, home, away, all_matches=None):
 create_database()
 
 st.title("⚽ Markus Football Intelligence")
-st.subheader("Stage 3 — Independent Prediction Engine")
+
+st.subheader(
+    "Stage 3 — Independent Prediction Engine"
+)
+
 st.write(
     "MFI calculates football probabilities using historical "
     "match statistics. Bookmaker odds are excluded."
 )
 
-# Stage 2 database import controls.
+
+# ---------------- DATABASE MANAGEMENT ----------------
+
 with st.expander("Stage 2 — Database management"):
+
     if st.button("DISCOVER COMPETITIONS"):
         try:
             st.session_state["leagues"] = get_competitions()
+
             st.success(
                 f"Found {len(st.session_state['leagues'])} competitions."
             )
+
         except Exception as e:
             st.error(f"Discovery error: {e}")
 
@@ -482,8 +618,10 @@ with st.expander("Stage 2 — Database management"):
         )
 
         if st.button("IMPORT FOOTBALL DATABASE"):
+
             if not selected_leagues:
                 st.warning("Choose at least one competition.")
+
             else:
                 total = 0
                 progress = st.progress(0)
@@ -491,9 +629,11 @@ with st.expander("Stage 2 — Database management"):
                 for index, folder in enumerate(selected_leagues):
                     try:
                         df, source = load_competition(folder)
+
                         total += save_competition(
                             folder, df, source
                         )
+
                     except Exception as e:
                         st.warning(f"{folder}: {e}")
 
@@ -505,30 +645,47 @@ with st.expander("Stage 2 — Database management"):
                     f"Import completed: {total} records processed."
                 )
 
-# Load stored data.
+
+# ---------------- LOAD DATABASE ----------------
+
 with connect() as con:
     matches = pd.read_sql_query(
-        "SELECT * FROM matches", con
+        "SELECT * FROM matches",
+        con
     )
+
     teams = pd.read_sql_query(
-        "SELECT * FROM teams", con
+        "SELECT * FROM teams",
+        con
     )
+
     competitions = pd.read_sql_query(
-        "SELECT * FROM competitions", con
+        "SELECT * FROM competitions",
+        con
     )
+
+
+# ---------------- DATABASE STATUS ----------------
 
 st.header("MFI Database Status")
 
 c1, c2, c3 = st.columns(3)
+
 c1.metric("Matches stored", len(matches))
 c2.metric("Teams stored", len(teams))
 c3.metric("Competitions stored", len(competitions))
 
 st.divider()
+
+
+# ---------------- MATCH ANALYSIS ----------------
+
 st.header("MFI Match Analysis")
 
 if matches.empty:
-    st.warning("Import football results before making predictions.")
+    st.warning(
+        "Import football results before making predictions."
+    )
 
 else:
     available_competitions = sorted(
@@ -550,12 +707,11 @@ else:
     ))
 
     if len(available_teams) >= 2:
-        
-        home_choices = available_teams
 
         home_team = st.selectbox(
             "Home team",
-            home_choices
+            available_teams,
+            key="mfi_home_team"
         )
 
         away_choices = [
@@ -565,12 +721,12 @@ else:
 
         away_team = st.selectbox(
             "Away team",
-            away_choices
+            away_choices,
+            key="mfi_away_team"
         )
 
-            "Home team", available_teams, index=0
-
         if st.button("CALCULATE MFI PREDICTION"):
+
             try:
                 result = calculate_mfi(
                     competition_data,
@@ -580,38 +736,58 @@ else:
                 )
 
                 st.session_state["mfi_result"] = result
+
                 st.session_state["mfi_fixture"] = (
-                    competition, home_team, away_team
+                    competition,
+                    home_team,
+                    away_team
                 )
 
             except Exception as e:
-                st.error(f"MFI calculation error: {e}")
+                st.error(
+                    f"MFI calculation error: {e}"
+                )
 
     else:
-        st.warning("Not enough teams in this competition.")
+        st.warning(
+            "Not enough teams in this competition."
+        )
+
+
+# ---------------- DISPLAY PREDICTION ----------------
 
 if "mfi_result" in st.session_state:
+
     result = st.session_state["mfi_result"]
+
     competition, home_team, away_team = (
         st.session_state["mfi_fixture"]
     )
 
     st.divider()
-    st.subheader(f"{home_team} vs {away_team}")
 
-    st.caption(f"Competition: {competition}")
+    st.subheader(
+        f"{home_team} vs {away_team}"
+    )
+
+    st.caption(
+        f"Competition: {competition}"
+    )
 
     st.markdown("### 1X2 probabilities")
 
     c1, c2, c3 = st.columns(3)
+
     c1.metric(
         f"{home_team} win",
         f"{result['home_probability'] * 100:.1f}%"
     )
+
     c2.metric(
         "Draw",
         f"{result['draw_probability'] * 100:.1f}%"
     )
+
     c3.metric(
         f"{away_team} win",
         f"{result['away_probability'] * 100:.1f}%"
@@ -620,14 +796,25 @@ if "mfi_result" in st.session_state:
     st.markdown("### Expected goals")
 
     c1, c2 = st.columns(2)
-    c1.metric(home_team, f"{result['home_xg']:.2f}")
-    c2.metric(away_team, f"{result['away_xg']:.2f}")
 
-    st.markdown("### Five most likely scorelines")
+    c1.metric(
+        home_team,
+        f"{result['home_xg']:.2f}"
+    )
+
+    c2.metric(
+        away_team,
+        f"{result['away_xg']:.2f}"
+    )
+
+    st.markdown(
+        "### Five most likely scorelines"
+    )
 
     score_rows = []
 
     for hg, ag, probability in result["top_scores"]:
+
         score_rows.append({
             "Score": f"{hg} - {ag}",
             "Probability": f"{probability * 100:.2f}%"
@@ -645,23 +832,29 @@ if "mfi_result" in st.session_state:
         f"Home team's recent home matches used: "
         f"{result['home_sample']}"
     )
+
     st.write(
         f"Away team's recent away matches used: "
         f"{result['away_sample']}"
     )
+
     st.write(
         f"Head-to-head matches available: "
         f"{result['h2h_count']}"
     )
-    st.write(f"Data coverage: {result['confidence']}")
+
+    st.write(
+        f"Data coverage: {result['confidence']}"
+    )
 
     st.caption(
         "Confidence describes data coverage, not a proven chance "
-        "that the prediction will be correct. Injuries and live "
-        "team news are not included in this prototype."
+        "that the prediction will be correct. Injuries, suspensions, "
+        "lineups and live team news are not yet included."
     )
 
     if st.button("SAVE MFI PREDICTION"):
+
         with connect() as con:
             con.execute("""
                 INSERT INTO predictions (
@@ -684,8 +877,10 @@ if "mfi_result" in st.session_state:
                 result["home_probability"],
                 result["draw_probability"],
                 result["away_probability"],
-                f"{result['top_scores'][0][0]}-"
-                f"{result['top_scores'][0][1]}",
+                (
+                    f"{result['top_scores'][0][0]}-"
+                    f"{result['top_scores'][0][1]}"
+                ),
                 datetime.now(timezone.utc).isoformat(),
                 home_team,
                 away_team,
@@ -697,9 +892,12 @@ if "mfi_result" in st.session_state:
 
         st.success("MFI prediction saved.")
 
+
+# ---------------- FOOTER ----------------
+
 st.divider()
+
 st.caption(
     "Markus Football Intelligence — evolving independent model. "
     "Predictions are experimental and require ongoing evaluation."
 )
-
