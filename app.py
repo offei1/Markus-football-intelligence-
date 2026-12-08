@@ -16,6 +16,7 @@ st.title("⚽ MARKUS FOOTBALL INTELLIGENCE")
 st.caption("MFI — Balanced Multi-Competition Prediction System")
 st.divider()
 
+
 # --------------------------------------------------
 # COMPETITIONS
 # --------------------------------------------------
@@ -370,14 +371,12 @@ def predict(data, home, away):
     for hg in range(11):
         for ag in range(11):
             probability = home_dist[hg] * away_dist[ag]
-
             score_matrix.append((hg, ag, probability))
 
     raw_home = sum(p for hg, ag, p in score_matrix if hg > ag)
     raw_draw = sum(p for hg, ag, p in score_matrix if hg == ag)
     raw_away = sum(p for hg, ag, p in score_matrix if hg < ag)
 
-    # Existing MFI 1X2 calibration
     probabilities = [
         max(v, 1e-12) ** (1 / 1.2)
         for v in [raw_home, raw_draw, raw_away]
@@ -425,7 +424,6 @@ def goal_markets(scores):
 
 
 def first_half_markets(xh, xa):
-    # Estimate 45% of full-match expected goals in first half
     home_first = poisson_distribution(xh * 0.45, 8)
     away_first = poisson_distribution(xa * 0.45, 8)
 
@@ -450,6 +448,11 @@ def first_half_markets(xh, xa):
 def percent(value):
     return f"{value * 100:.1f}%"
 
+
+# --------------------------------------------------
+# DATA QUALITY
+# --------------------------------------------------
+
 def assess_data_quality(data, home, away):
     data = data.copy()
     data["date"] = pd.to_datetime(data["date"], errors="coerce")
@@ -471,7 +474,11 @@ def assess_data_quality(data, home, away):
     away_venue = data[data.away_team == away]
 
     latest_date = data["date"].max()
-    days_old = (today - latest_date.normalize()).days
+
+    if pd.isna(latest_date):
+        days_old = None
+    else:
+        days_old = (today - latest_date.normalize()).days
 
     home_count = len(home_matches)
     away_count = len(away_matches)
@@ -506,10 +513,10 @@ def assess_data_quality(data, home, away):
     else:
         warnings.append(f"Limited away data for {away}.")
 
-    if days_old <= 21:
+    if days_old is not None and 0 <= days_old <= 21:
         score += 1
     else:
-        warnings.append("Competition data may be outdated.")
+        warnings.append("Competition data may be outdated or unavailable.")
 
     if score >= 5:
         rating = "GOOD"
@@ -528,6 +535,7 @@ def assess_data_quality(data, home, away):
         "days_old": days_old,
         "warnings": warnings
     }
+
 
 # --------------------------------------------------
 # DISPLAY ANALYSIS
@@ -604,10 +612,15 @@ try:
 
     away = st.selectbox("Select away team", away_options)
 
- if st.button("ANALYSE MATCH", use_container_width=True):
-    result = predict(league_data, home, away)
+    # --------------------------------------------------
+    # ANALYSE MATCH BUTTON
+    # --------------------------------------------------
 
-    quality = assess_data_quality(league_data, home, away)
+    if st.button("ANALYSE MATCH", use_container_width=True):
+
+        result = predict(league_data, home, away)
+
+        quality = assess_data_quality(league_data, home, away)
 
         probabilities = result["probabilities"]
         scores = result["scores"]
@@ -622,65 +635,57 @@ try:
         ]
 
         st.divider()
-st.subheader("MFI DATA QUALITY")
 
-st.metric(
-    "Data Confidence",
-    quality["rating"],
-    f'{quality["score"]}/6 quality checks passed'
-)
+        # DATA QUALITY
 
-col1, col2 = st.columns(2)
+        st.subheader("MFI DATA QUALITY")
 
-with col1:
-    st.write(f'**{home}**')
-    st.write(f'Total matches: {quality["home_matches"]}')
-    st.write(f'Home matches: {quality["home_venue"]}')
+        st.metric(
+            "Data Confidence",
+            quality["rating"],
+            f'{quality["score"]}/6 quality checks passed'
+        )
 
-with col2:
-    st.write(f'**{away}**')
-    st.write(f'Total matches: {quality["away_matches"]}')
-    st.write(f'Away matches: {quality["away_venue"]}')
+        col1, col2 = st.columns(2)
 
-st.write(f'Database freshness: {quality["days_old"]} days')
+        with col1:
+            st.write(f"**{home}**")
+            st.write(f'Total matches: {quality["home_matches"]}')
+            st.write(f'Home matches: {quality["home_venue"]}')
 
-for warning in quality["warnings"]:
-    st.warning(warning)
+        with col2:
+            st.write(f"**{away}**")
+            st.write(f'Total matches: {quality["away_matches"]}')
+            st.write(f'Away matches: {quality["away_venue"]}')
 
-st.divider()
-     st.subheader("MFI DATA QUALITY")
+        if quality["days_old"] is not None:
+            st.write(
+                f'Database freshness: {quality["days_old"]} days'
+            )
+        else:
+            st.write("Database freshness: unavailable")
 
-st.metric(
-    "Data Confidence",
-    quality["rating"],
-    f'{quality["score"]}/6 quality checks passed'
-)
+        for warning in quality["warnings"]:
+            st.warning(warning)
 
-col1, col2 = st.columns(2)
+        st.caption(
+            "Data Confidence measures database coverage and freshness. "
+            "It is not a measure of prediction accuracy."
+        )
 
-with col1:
-    st.write(f'**{home}**')
-    st.write(f'Total matches: {quality["home_matches"]}')
-    st.write(f'Home matches: {quality["home_venue"]}')
+        st.divider()
 
-with col2:
-    st.write(f'**{away}**')
-    st.write(f'Total matches: {quality["away_matches"]}')
-    st.write(f'Away matches: {quality["away_venue"]}')
+        st.header(f"{home} vs {away}")
 
-st.write(f'Database freshness: {quality["days_old"]} days')
-
-for warning in quality["warnings"]:
-    st.warning(warning)
-
-st.divider()
-st.header(f"{home} vs {away}")
+        # 1. EXPECTED GOALS
 
         st.subheader("1. Expected goals")
 
         c1, c2 = st.columns(2)
         c1.metric(home, f"{xh:.2f}")
         c2.metric(away, f"{xa:.2f}")
+
+        # 2. MATCH OUTCOME
 
         st.subheader("2. Match outcome")
 
@@ -689,6 +694,8 @@ st.header(f"{home} vs {away}")
         c1.metric("Home win", percent(probabilities[0]))
         c2.metric("Draw", percent(probabilities[1]))
         c3.metric("Away win", percent(probabilities[2]))
+
+        # 3. GOALS MARKET
 
         st.subheader("3. Goals market")
 
@@ -701,6 +708,8 @@ st.header(f"{home} vs {away}")
         ]:
             st.write(f"**{market}:** {percent(markets[market])}")
 
+        # 4. BOTH TEAMS TO SCORE
+
         st.subheader("4. Both teams to score")
 
         c1, c2 = st.columns(2)
@@ -708,17 +717,23 @@ st.header(f"{home} vs {away}")
         c1.metric("BTTS Yes", percent(markets["BTTS Yes"]))
         c2.metric("BTTS No", percent(markets["BTTS No"]))
 
+        # 5. DOUBLE CHANCE
+
         st.subheader("5. Double chance")
 
         st.write(
             f"**1X:** {percent(probabilities[0] + probabilities[1])}"
         )
+
         st.write(
             f"**X2:** {percent(probabilities[1] + probabilities[2])}"
         )
+
         st.write(
             f"**12:** {percent(probabilities[0] + probabilities[2])}"
         )
+
+        # 6. CORRECT SCORES
 
         st.subheader("6. Most likely correct scores")
 
@@ -733,6 +748,8 @@ st.header(f"{home} vs {away}")
                 f"**{hg} - {ag}:** {percent(probability)}"
             )
 
+        # 7. FIRST-HALF ESTIMATES
+
         st.subheader("7. First-half goal estimates")
 
         first_half = first_half_markets(xh, xa)
@@ -744,6 +761,8 @@ st.header(f"{home} vs {away}")
             "First-half estimates use 45% of full-match expected goals. "
             "They are model estimates, not observed first-half data."
         )
+
+        # 8. RECENT FORM
 
         st.subheader("8. Recent team form")
 
@@ -764,15 +783,17 @@ st.header(f"{home} vs {away}")
 
                 if stats[team]["scored"] is not None:
                     st.write(
-                        f"Recent goals scored: "
-                        f"{stats[team]['scored']:.2f}"
+                        f'Recent goals scored: '
+                        f'{stats[team]["scored"]:.2f}'
                     )
 
                 if stats[team]["conceded"] is not None:
                     st.write(
-                        f"Recent goals conceded: "
-                        f"{stats[team]['conceded']:.2f}"
+                        f'Recent goals conceded: '
+                        f'{stats[team]["conceded"]:.2f}'
                     )
+
+        # 9. FINAL VERDICT
 
         st.divider()
 
