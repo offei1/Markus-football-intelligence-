@@ -550,7 +550,24 @@ else:
     ))
 
     if len(available_teams) >= 2:
+        
+        home_choices = available_teams
+
         home_team = st.selectbox(
+            "Home team",
+            home_choices
+        )
+
+        away_choices = [
+            team for team in available_teams
+            if team != home_team
+        ]
+
+        away_team = st.selectbox(
+            "Away team",
+            away_choices
+        )
+
             "Home team", available_teams, index=0
 
         if st.button("CALCULATE MFI PREDICTION"):
