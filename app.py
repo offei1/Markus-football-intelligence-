@@ -804,12 +804,20 @@ try:
         ordered = sorted(probabilities, reverse=True)
         gap = ordered[0] - ordered[1]
 
-        if ordered[0] >= 0.55 and gap >= 0.15:
-            st.success("Strong model lean")
-        elif ordered[0] >= 0.43 and gap >= 0.08:
-            st.info("Moderate model lean")
-        else:
-            st.warning("Uncertain / balanced match")
+  if quality["rating"] == "LOW":
+    st.warning(
+        "LOW DATA CONFIDENCE: This prediction is provisional. "
+        "MFI cannot issue a strong or moderate lean with this sample."
+    )
+
+elif ordered[0] >= 0.55 and gap >= 0.15:
+    st.success("Strong model lean")
+
+elif ordered[0] >= 0.43 and gap >= 0.08:
+    st.info("Moderate model lean")
+
+else:
+    st.warning("Uncertain / balanced match")
 
         st.caption(
             "MFI is an experimental statistical model. "
