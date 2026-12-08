@@ -552,25 +552,14 @@ else:
     if len(available_teams) >= 2:
         home_team = st.selectbox(
             "Home team", available_teams, index=0
-        )
-
-        away_choices = [
-            team for team in available_teams
-            if team != home_team
-        ]
-
-        away_team = st.selectbox(
-            "Away team", away_choices
-        )
 
         if st.button("CALCULATE MFI PREDICTION"):
             try:
                 result = calculate_mfi(
-    competition_data,
-    home_team,
-    away_team,
-    matches
-)
+                    competition_data,
+                    home_team,
+                    away_team,
+                    matches
                 )
 
                 st.session_state["mfi_result"] = result
