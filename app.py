@@ -257,7 +257,6 @@ active_teams = sorted(list(set(recent_df["HomeTeam"]).union(set(recent_df["AwayT
 with st.spinner(f"Fitting Dixon-Coles ratings on {len(df)} matches..."):
     ratings, home_adv, rho = fit_dixon_coles(df, xi=xi)
 
-st.info(
-    f"**Active League:** {active_label} | **Matches Trained:** {len(df)} "
+st.info(f"**Active League:** {active_label} | **Matches Trained:** {len(df)} "
     f"({df['Date'].min().strftime('%Y-%m-%d')} to {df['Date'].max().strftime('%Y-%m-%d')}) | "
 
